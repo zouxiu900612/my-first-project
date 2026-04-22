@@ -1,0 +1,518 @@
+library(pbapply)
+library(rlang)
+library(tidyverse)
+library(reshape2)
+library(openxlsx)
+library(DALEX)
+library(readr)
+library(gbm)
+library(dplyr)
+library(caret)
+library(ggplot2)
+library(pROC)
+library(rms)
+library(rmda)
+library(dcurves)
+library(Hmisc)
+library(ResourceSelection)
+library(DynNom)
+library(survey)
+library(caret)
+library(foreign)
+library(plotROC)
+library(survival)
+library(shapper)
+library(iml)
+library(e1071)
+library(ROCR)
+library(corrplot)
+library(lattice)
+library(Formula)
+library(SparseM)
+library(survival)
+library(riskRegression)
+library(pheatmap)
+library(fastshap)
+library(naivebayes)
+library(ingredients)
+library(mlr3)
+library(table1)
+library(tableone)
+library(adabag)
+library(RColorBrewer)
+library(VIM)
+library(mice)
+library(autoReg)
+library(cvms)
+library(tibble)
+library(plotROC)
+library(pROC)
+library(ggplot2)
+library(cvms)
+library(tibble)
+library(corrplot)
+library(data.table)
+library(pheatmap)
+#install.packages("BiocManager")
+#BiocManager::install("ComplexHeatmap")
+library(ComplexHeatmap)
+library(RColorBrewer)
+library(circlize)
+library(ROSE)
+library(DMwR)
+library(scales)
+library(catboost)
+library(lightgbm)
+library(plotROC)
+library(pROC)
+library(ggplot2)
+library(kernelshap)  
+library(shapviz)
+
+
+#VN图的共有变量放到Var/单独的特征选择变量
+var=c("Result","APSIII","SAPSII","SOFA","CRRT","Lactate","RDW","Age")#
+
+
+
+#重新读入数据保证数据为数值状态
+data=read.csv("data.csv",header = T,encoding = "GBK")
+colnames(data)
+#只将结局变量因子化
+data$Result = factor(data$Result,levels = c(0,1),labels = c('No','Yes'))
+
+set.seed(52)
+inTrain = createDataPartition(y=data[,"Result"], p=0.7, list=F)
+traindata = data[inTrain,]
+testdata = data[-inTrain,]
+
+dev = traindata#训练集
+vad = testdata#内部验证集
+
+write.csv(traindata,"dev.csv",row.names = F)#保存训练集数据
+write.csv(testdata,"vad.csv",row.names = F)#保存验证集数据
+
+###########################################################################
+#添加外部验证集
+validdata = read.csv("valid.csv",header = T,encoding = "GBK")
+validdata$Result = factor(validdata$Result,levels = c(0,1),labels = c('No','Yes'))
+extra = validdata
+###########################################################################
+
+
+#提取有意义变量
+dev = dev[,var]
+
+table(dev$Result)
+
+
+#平衡训练集数据   平衡到 1:2
+newData = SMOTE(Result ~ ., 
+                dev, 
+                k=5,#用于生成少数类别新实例的近邻个数。3-7
+                perc.over = 100,#用于决定从少数群体中产生多少额外案例130
+                perc.under= 200)#决定从少数群体中生成的每个案例要从多数群体中选择多少额外案例
+
+table(newData$Result)
+
+dev = newData
+table(dev$Result)
+
+vad = vad[,var]
+extra = extra[,var]
+
+dev$Result = factor(as.character(dev$Result))#修改因变量名称把因变量因子化
+
+#训练模型
+models = c("glm","svmRadial","gbm","kknn","nnet","xgbTree","AdaBoost.M1")#参数,"kknn"
+
+#模型名称
+#  ,RandomForest="rf",KNN="kknn"
+models_names = list(Logistic="glm",SVM="svmRadial",GBM="gbm",KNN="kknn",NeuralNetwork="nnet",Xgboost="xgbTree",Adaboost="AdaBoost.M1")#,,
+#参数设置
+glm.tune.grid = NULL
+svm.tune.grid = expand.grid(sigma = 0.001, C = 0.09)
+gbm.tune.grid = expand.grid(n.trees = 200, interaction.depth = 5,shrinkage = 0.1, n.minobsinnode = 30)
+nnet.tune.grid = expand.grid(size = 4,decay = 0.4)
+#rf.tune.grid = expand.grid(mtry = 12)
+xgb.tune.grid = expand.grid(nrounds = 5,max_depth = 3,eta = 0.001,
+                  gamma = 0.3,colsample_bytree = 0.3,min_child_weight = 0.5,subsample = 0.3)
+knn.tune.grid <- expand.grid(kmax = 12 ,distance = 1,kernel = "optimal")
+ada.tune.grid <- expand.grid(mfinal = 2,maxdepth = 2,coeflearn = "Zhu")
+
+# #参数设置 （小庞的原始参数）
+# glm.tune.grid = NULL
+# svm.tune.grid = expand.grid(sigma = 0.001, C = 0.09)
+# gbm.tune.grid = expand.grid(n.trees = 100, interaction.depth = 5,shrinkage = 0.1, n.minobsinnode = 30)
+# nnet.tune.grid = expand.grid(size = 6,decay = 0.6)
+# #rf.tune.grid = expand.grid(mtry = 11,numRandomCuts = 3)
+# xgb.tune.grid = expand.grid(nrounds = 10,max_depth = 3,eta = 0.001,
+#                             gamma = 0.5,colsample_bytree = 0.5,min_child_weight = 1,subsample = 0.6)
+# knn.tune.grid <- expand.grid(kmax = 12 ,distance = 1,kernel = "optimal")
+# ada.tune.grid <- expand.grid(mfinal = 2,maxdepth = 2,coeflearn = "Zhu")
+
+
+
+#参数设置
+# glm.tune.grid = NULL
+# svm.tune.grid = expand.grid(sigma = 0.0005, C = 0.01)
+# gbm.tune.grid = expand.grid(n.trees = 110, interaction.depth = 5,shrinkage = 0.06, n.minobsinnode = 25)
+# nnet.tune.grid = expand.grid(size = 6,decay = 0.6)
+# rf.tune.grid = expand.grid(mtry = 11)
+# xgb.tune.grid = expand.grid(nrounds = 5,max_depth = 1,eta = 0.001,
+#                             gamma = 0.5,colsample_bytree = 0.2,min_child_weight = 1,subsample = 0.3)
+# #knn.tune.grid <- expand.grid(kmax = 12 ,distance = 1,kernel = "optimal")
+# ada.tune.grid <- expand.grid(mfinal = 1,maxdepth = 1,coeflearn = "Zhu")
+
+Tune_table = list(glm = glm.tune.grid,
+                  svmRadial = svm.tune.grid,
+                  gbm = gbm.tune.grid,
+                  nnet = nnet.tune.grid,
+                  #rf = rf.tune.grid,
+                  kknn = knn.tune.grid,
+                  xgbTree = xgb.tune.grid,
+                  AdaBoost.M1 = ada.tune.grid
+)
+
+#预测值结果       kknn = knn.tune.grid,
+train_probe = data.frame(Result = dev$Result)
+test_probe = data.frame(Result = vad$Result)
+extra_probe = data.frame(Result = extra$Result)
+
+# 变量重要性
+importance = list()
+
+#各模型
+ML_calss_model = list()
+
+set.seed(520)
+train.control <- trainControl(method = 'repeatedcv',
+                              number = 10, 
+                              repeats = 5, 
+                              classProbs = TRUE, 
+                              summaryFunction = twoClassSummary)
+#进度图
+pb = txtProgressBar(min = 0, max = length(models), style = 3)
+for (i in seq_along(models)) {
+  model <- models[i]
+  model_name <- names(models_names)[which(models_names == model)]  
+  set.seed(52)
+  fit = train(Result~.,
+              data = dev,
+              tuneGrid = Tune_table[[model]],
+              metric='ROC',
+              method= model,
+              trControl=train.control)
+  
+  train_Pro = predict(fit, newdata = dev, type = 'prob')
+  test_Pro = predict(fit, newdata = vad, type = 'prob')
+  extra_Pro = predict(fit, newdata = extra, type = 'prob')
+  
+  train_probe[[model_name]] <- train_Pro$Yes
+  test_probe[[model_name]] <- test_Pro$Yes
+  extra_probe[[model_name]] <- extra_Pro$Yes
+  
+  ML_calss_model[[model_name]] = fit  # Store model with name
+  importance[[model_name]] = varImp(fit, scale = TRUE)  # Store importance with name
+  
+  setTxtProgressBar(pb, i)#更新进度条
+}
+close(pb)  # 关闭进度条
+
+
+
+#################################################################################
+#######额外添加模型
+#9.LightGBM
+train = dev
+train$Result = ifelse(train$Result=="Yes",1,0)
+dtrain = lgb.Dataset(as.matrix(train[2:ncol(train)]), label = train$Result)
+test = vad[,var]
+test$Result = ifelse(test$Result=="Yes",1,0)
+
+valid = extra[,var]
+valid$Result = ifelse(valid$Result=="Yes",1,0)
+
+dtest = lgb.Dataset.create.valid(dtrain, as.matrix(test[2:ncol(test)]), label = test$Result)
+dextra = lgb.Dataset.create.valid(dtrain, as.matrix(valid[2:ncol(valid)]), label = valid$Result)
+
+params = list(
+  objective = "binary", 
+  metric = "auc", 
+  min_data = 1L, 
+  learning_rate = 0.6, 
+  num_threads = 2L,
+  force_col_wise = T)
+valids = list(test = dtest)
+lightgbm_model = lgb.train(params = params,data = dtrain,
+                           nrounds = 5L, 
+                           valids = valids, 
+                           early_stopping_rounds = 3L)
+
+train_probe$LightGBM = predict(lightgbm_model,newdata = as.matrix(dev[2:ncol(dev)]),type = 'prob')
+test_probe$LightGBM = predict(lightgbm_model,newdata = as.matrix(vad[2:ncol(vad)]),type = 'prob')
+
+valids_valid = list(test = dextra)
+lightgbm_model_valid = lgb.train(params = params,data = dtrain,
+                           nrounds = 5L, 
+                           valids = valids_valid, 
+                           early_stopping_rounds = 3L)
+extra_probe$LightGBM = predict(lightgbm_model_valid,newdata = as.matrix(extra[2:ncol(extra)]),type = 'prob')
+
+lightGBM_Imp = lgb.importance(lightgbm_model, percentage = TRUE)
+write.csv(lightGBM_Imp,"LightGBM_important.csv",row.names = F)
+#重要性绘图
+rt=read.csv("LightGBM_important.csv", header=T,check.names=F)#读入数据
+g <- ggplot(rt, aes(x=Gain,y=reorder(Feature,Gain))) #用ggplot2绘图 
+p2=g+geom_bar(aes(fill=Gain),stat = "identity",
+              width = 0.6,position = position_stack(reverse = TRUE),size=1)+
+  theme_classic()+
+  scale_fill_gradient()+
+  theme(plot.title = element_text(hjust = 0.5,size = 16),
+        legend.position = "none",
+        axis.text=element_text(size=10,face = "bold",color = "black"),
+        axis.title.x = element_text(size = 12,face = "bold",color = "black"),
+        axis.title.y = element_text(size = 12,face = "bold",color = "black"),
+        legend.title = element_text(size=12),
+        legend.text = element_text(size=12))+
+  labs(x="Importance Scores",y = "Features",title = "LightGBM")
+p2
+pdf("LightGBM_importance.pdf",7,5,family = "serif")
+p2
+dev.off()
+##############################################################################################
+
+
+##############################################################################################
+#10.CatBoost
+train = dev
+train$Result = ifelse(train$Result=="Yes",1,0)
+train <- as.data.frame(lapply(train, function(x) {
+  if (is.integer(x)) {
+    return(as.numeric(x))
+  }
+  return(x)
+}))
+
+train_pool = catboost.load_pool(as.matrix(train[2:ncol(train)]),label = train$Result)
+
+test = vad[,var]
+test$Result = ifelse(test$Result=="Yes",1,0)
+test <- as.data.frame(lapply(test, function(x) {
+  if (is.integer(x)) {
+    return(as.numeric(x))
+  }
+  return(x)
+}))
+test_pool = catboost.load_pool(as.matrix(test[2:ncol(test)]),label =  test$Result)
+
+
+valid = extra[,var]
+valid$Result = ifelse(valid$Result=="Yes",1,0)
+valid <- as.data.frame(lapply(valid, function(x) {
+  if (is.integer(x)) {
+    return(as.numeric(x))
+  }
+  return(x)
+}))
+valid_pool = catboost.load_pool(as.matrix(valid[2:ncol(valid)]),label =  valid$Result)
+
+fit_params = list(
+  iterations = 100,
+  use_best_model = TRUE,
+  eval_metric = 'AUC',
+  ignored_features = c(4, 9),
+  border_count = 20,
+  depth = 3,
+  learning_rate = 0.03,
+  random_seed =123)
+Catboost_model = catboost.train(train_pool, test_pool, fit_params)
+Catboost_model
+
+train_probe$CatBoost = catboost.predict(Catboost_model, train_pool, prediction_type = 'Probability')
+test_probe$CatBoost = catboost.predict(Catboost_model, test_pool, prediction_type = 'Probability')
+
+Catboost_model_valid = catboost.train(train_pool, valid_pool, fit_params)
+extra_probe$CatBoost = catboost.predict(Catboost_model_valid, valid_pool, prediction_type = 'Probability')
+
+
+Catboost_Imp = catboost.get_feature_importance(Catboost_model)
+Catboost_Imp = data.frame(Feature = colnames(dev)[2:ncol(dev)],Overall = Catboost_Imp)
+write.csv(Catboost_Imp,"CatBoost_important.csv",row.names = F)
+#重要性绘图
+rt=read.csv("CatBoost_important.csv", header=T,check.names=F)#读入数据
+g <- ggplot(rt, aes(x=Overall,y=reorder(Feature,Overall))) #用ggplot2绘图
+p2=g+geom_bar(aes(fill=Overall),stat = "identity",
+              width = 0.6,
+              position = position_stack(reverse = TRUE),
+              size=1)+
+  theme_classic()+
+  scale_fill_gradient()+
+  theme(plot.title = element_text(hjust = 0.5,size = 16),
+        legend.position = "none",
+        axis.text=element_text(size=10,
+                               face = "bold",
+                               color = "black"),
+        axis.title.x = element_text(size = 12,
+                                    face = "bold",
+                                    color = "black"),
+        axis.title.y = element_text(size = 12,
+                                    face = "bold",
+                                    color = "black"),
+        legend.title = element_text(size=12),
+        legend.text = element_text(size=12))+
+  labs(x="Importance Scores",y = "Features",title = "CatBoost")
+p2
+pdf("CatBoost_importance.pdf",7,5,family = "serif")
+p2
+dev.off()
+
+
+#################################################################################################
+#训练集变量重要性绘图
+for(model_name in names(models_names)){
+  # 获取变量重要性
+  imp = importance[[model_name]]
+  # 将结果转换为数据框
+  imp_table <- as.data.frame(imp$importance)
+  imp_table$Features <- rownames(imp_table)
+  # 确定绘图的列
+  if ("Yes" %in% colnames(imp_table)) {
+    fill_col <- "Yes"
+  } else if ("Overall" %in% colnames(imp_table)) {
+    fill_col <- "Overall"
+  } else {
+    stop("Neither 'Yes' nor 'Overall' column found in importance table.")
+  }
+  # 使用 ggplot2 绘图
+  g = ggplot(imp_table, aes(x = !!sym(fill_col), y = reorder(Features, !!sym(fill_col))))
+  p2 = g + geom_bar(aes(fill = !!sym(fill_col)), stat = "identity", width = 0.6, position = position_stack(reverse = TRUE), size = 1) +
+    theme_classic() + scale_fill_gradient() +
+    theme(plot.title = element_text(hjust = 0.5, size = 16),
+          legend.position = "none",
+          axis.text = element_text(size = 10, face = "bold", color = "black"),
+          axis.title.x = element_text(size = 12, face = "bold", color = "black"),
+          axis.title.y = element_text(size = 12, face = "bold", color = "black"),
+          legend.title = element_text(size = 12), legend.text = element_text(size = 12)) +
+    labs(x = "Importance Scores", y = "Features", title = paste0(model_name, " "))
+  
+  pdf(paste0(model_name, "_important.pdf"), 7, 5, family = "serif")
+  print(p2)
+  dev.off()
+}
+
+
+#,CatBoost = "CatBoost" ,KNN="kknn"
+models_names = list(Logistic="glm",SVM="svmRadial",GBM="gbm",NeuralNetwork="nnet",KNN="kknn",
+                    Xgboost="xgbTree",Adaboost="AdaBoost.M1",LightGBM = "LightGBM",CatBoost = "CatBoost")#
+
+#特征重要性条形图
+#pdf(paste0("SHAP_",best_Model,"_importance_bar.pdf"),8,6)
+sv_importance(shap_value, kind = "bar", show_numbers = F,
+              fill = "#fca50a",#修改颜色
+              class = "Yes")+
+  theme_bw()+
+  ggtitle(label = paste0("",best_Model))+
+  theme(plot.title = element_text(hjust = 0.5,face = "bold",color = "black"))
+dev.off()
+
+colnames(dev)
+#偏相关依赖图
+#pdf(paste0("SHAP_",best_Model,"_dependence3.pdf"),5,5)
+sv_dependence(shap_value,v = "APSIII",#指定第一个变量自己需要绘制的变量
+              color = "#3b528b",
+              color_var = "APSIII",#指定第二个变量
+)+
+  theme_bw()+
+  ggtitle(label = paste0("",best_Model))+
+  theme(plot.title = element_text(hjust = 0.5,face = "bold",color = "black"))
+dev.off()
+
+#瀑布图
+#pdf(paste0("SHAP_",best_Model,"_waterfall0.pdf"),5,5)
+sv_waterfall(shap_value, row_id = 14,
+             fill_colors = c("#f7d13d", "#a52c60"))+
+  theme_bw()+
+  ggtitle(label = paste0("",best_Model))+
+  theme(plot.title = element_text(hjust = 0.5,face = "bold",color = "black"))
+dev.off()
+
+
+
+
+
+#如果最优模型是CatBoost用以下代码计算shap,其他模型仍然用上面的方法
+best_Model = "CatBoost"
+shapviz.catboost.Model <- function(object, X_pred, X = X_pred, collapse = NULL, ...) {
+  if (!requireNamespace("catboost", quietly = TRUE)) {
+    stop("Package 'catboost' not installed")
+  }
+  stopifnot(    "X must be a matrix or data.frame. It can't be an object of class catboost.Pool" =
+                  is.matrix(X) || is.data.frame(X),
+                "X_pred must be a matrix, a data.frame, or a catboost.Pool" =
+                  is.matrix(X_pred) || is.data.frame(X_pred) || inherits(X_pred, "catboost.Pool"),
+                "X_pred must have column names" = !is.null(colnames(X_pred))  )
+  if (!inherits(X_pred, "catboost.Pool")) {
+    X_pred <- catboost.load_pool(X_pred)
+  }
+  S <- catboost.get_feature_importance(object, X_pred, type = "ShapValues", ...)
+  # Call matrix method
+  pp <- ncol(X_pred) + 1L
+  baseline <- S[1L, pp]
+  S <- S[, -pp, drop = FALSE]
+  colnames(S) <- colnames(X_pred)
+  shapviz(S, X = X, baseline = baseline, collapse = collapse)
+}
+
+for (i in colnames(dev)[2:ncol(dev)]) {
+  dev[,i] = as.numeric(dev[,i])
+}
+
+shap_value = shapviz(ML_calss_model[[best_Model]], X_pred = dev[1:n_train,-1])
+
+#单样本特征
+#pdf(paste0("SHAP_",best_Model,"_sv_force.pdf"),7,5)
+sv_force(shap_value, row_id = 12,size = 9)+
+  ggtitle(label = paste0("",best_Model))+
+  theme(plot.title = element_text(hjust = 0.5,face = "bold",color = "black"))
+dev.off()
+#特征重要性蜂群图
+#pdf(paste0("SHAP_",best_Model,"_importance_beeswarm.pdf"),7,5)
+sv_importance(shap_value, kind = "beeswarm",
+              viridis_args = list(begin = 0.25, end = 0.85, option = "B"),#A-H
+              show_numbers = F)+
+  ggtitle(label = paste0("",best_Model))+
+  theme_bw()+
+  theme(plot.title = element_text(hjust = 0.5,face = "bold",color = "black"))
+dev.off()
+
+#特征重要性条形图
+#pdf(paste0("SHAP_",best_Model,"_importance_bar.pdf"),7,5)
+sv_importance(shap_value, kind = "bar", show_numbers = F,
+              fill = "#fca50a",#修改颜色
+              class = "Yes")+
+  theme_bw()+
+  ggtitle(label = paste0("",best_Model))+
+  theme(plot.title = element_text(hjust = 0.5,face = "bold",color = "black"))
+dev.off()
+
+colnames(dev)
+#偏相关依赖图
+#pdf(paste0("SHAP_",best_Model,"_dependence.pdf"),5,5)
+sv_dependence(shap_value,v = "APSIII",#指定第一个变量自己需要绘制的变量
+              color = "#3b528b",
+              color_var = "APSIII",#指定第二个变量
+)+
+  theme_bw()+
+  ggtitle(label = paste0("",best_Model))+
+  theme(plot.title = element_text(hjust = 0.5,face = "bold",color = "black"))
+dev.off()
+
+#瀑布图
+#pdf(paste0("SHAP_",best_Model,"_waterfall.pdf"),5,5)
+sv_waterfall(shap_value, row_id = 12,
+             fill_colors = c("#f7d13d", "#a52c60"))+
+  theme_bw()+
+  ggtitle(label = paste0("",best_Model))+
+  theme(plot.title = element_text(hjust = 0.5,face = "bold",color = "black"))
+dev.off()
